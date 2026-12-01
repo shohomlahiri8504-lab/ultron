@@ -1,8 +1,8 @@
 import crypto from "crypto";
-import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import {
   buildGoogleAuthUrl,
+  getGoogleRedirectUri,
   isGoogleOAuthConfigured,
 } from "@/lib/server/google-oauth";
 
@@ -10,6 +10,19 @@ export async function GET(req: NextRequest) {
   if (!isGoogleOAuthConfigured()) {
     return NextResponse.redirect(
       new URL("/ops?google_error=missing_oauth_env", req.url)
+    );
+  }
+
+  // Ensure the OAuth state cookie is set on the exact origin that Google redirects back to
+  const redirectUri = getGoogleRedirectUri(req.url);
+  const redirectOrigin = new URL(redirectUri).origin;
+  const requestOrigin = new URL(req.url).origin;
+  if (redirectOrigin !== requestOrigin) {
+    return NextResponse.redirect(
+      new URL(
+        `${req.nextUrl.pathname}${req.nextUrl.search}`,
+        redirectOrigin
+      )
     );
   }
 
@@ -21,8 +34,14 @@ export async function GET(req: NextRequest) {
   const statePayload = JSON.stringify({ nonce, returnTo });
   const encodedState = Buffer.from(statePayload).toString("base64url");
 
-  const cookieStore = await cookies();
-  cookieStore.set("ultron_oauth_state", nonce, {
+  const authUrl = buildGoogleAuthUrl({
+    mode,
+    state: encodedState,
+    requestUrl: req.url,
+  });
+
+  const res = NextResponse.redirect(authUrl);
+  res.cookies.set("ultron_oauth_state", nonce, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
@@ -30,11 +49,5 @@ export async function GET(req: NextRequest) {
     maxAge: 600,
   });
 
-  const authUrl = buildGoogleAuthUrl({
-    mode,
-    state: encodedState,
-    requestUrl: req.url,
-  });
-
-  return NextResponse.redirect(authUrl);
+  return res;
 }
